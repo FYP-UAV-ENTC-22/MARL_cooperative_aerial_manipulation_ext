@@ -16,6 +16,7 @@ from MARL_mav_carry_ext.controllers import GeometricController, IndiController, 
 from MARL_mav_carry_ext.controllers.motor_model import RotorMotor
 from MARL_mav_carry_ext.controllers.raptor import action_to_omega, assemble_observation
 from MARL_mav_carry_ext.planning import SetpointIntegrator, policy_frame
+from MARL_mav_carry_ext.rewards import downwash_reward
 from MARL_mav_carry_ext.tasks.managerbased.mdp_llc.utils import get_drone_pdist, get_drone_rpos
 from MARL_mav_carry_ext.vehicle import FlightStack, raptor_core_observation
 
@@ -35,7 +36,6 @@ from isaaclab.utils.math import (
     quat_from_euler_xyz,
     quat_inv,
     quat_mul,
-    quat_apply,
     quat_apply_inverse,
     quat_unique,
     sample_uniform,
@@ -214,8 +214,6 @@ class MARLHoverEnv(DirectMARLEnv):
         self.current_load_matrix = torch.zeros(self.num_envs, 3, 3, device=self.device)
         self.load_vel = torch.zeros(self.num_envs, 3, device=self.device)
         self.load_ang_vel = torch.zeros(self.num_envs, 3, device=self.device)
-        self.load_length_x = torch.tensor([[0.275, 0, 0]] * self.num_envs, device=self.device)
-        self.load_length_y = torch.tensor([[0, 0.275, 0]] * self.num_envs, device=self.device)
 
         # Goal terms
         # # goal buffers
@@ -1152,43 +1150,18 @@ class MARLHoverEnv(DirectMARLEnv):
         return is_cable_collision
 
     def _downwash_reward(self):
-        # Plane equation for the payload
-        x_len_payload_env = quat_apply(self.load_orientation, self.load_length_x)
-        y_len_payload_env = quat_apply(self.load_orientation, self.load_length_y)
-        edge_payload_x = self.load_position + x_len_payload_env
-        edge_payload_y = self.load_position + y_len_payload_env
-        plane_vec1 = edge_payload_x - self.load_position
-        plane_vec2 = edge_payload_y - self.load_position
-        normal = torch.linalg.cross(plane_vec1, plane_vec2)
-        d = torch.sum(normal * self.load_position, dim=-1).unsqueeze(-1).unsqueeze(-1)  # Shape (num_envs, 1, 1)
-
-        # Line equations for each drone's thrust direction
-        thrust_directions = quat_apply(
-            self.drone_orientations.view(-1, 4),
-            torch.tensor([[0, 0, 1.0]] * self.num_envs * self._num_drones, device=self.device),
-        ).view(self.num_envs, self._num_drones, 3)
-
-        # Calculate intersection points with the plane
-        # t = (d - normal * drone_pos) / (normal * thrust_direction)
-        numerator = d - torch.sum(normal.unsqueeze(1) * self.drone_positions, dim=-1, keepdim=True)
-        denominator = (
-            torch.sum(normal.unsqueeze(1) * thrust_directions, dim=-1, keepdim=True) + 1e-6
-        )  # Avoid division by zero
-        t = numerator / denominator
-
-        # Intersection points on the plane for each drone
-        line_point_proj = self.drone_positions + t * thrust_directions  # Shape (num_envs, num_drones, 3)
-
-        # Calculate distance between intersection points and payload position
-        line_dist = torch.norm(
-            line_point_proj - self.load_position.unsqueeze(1), dim=-1
-        )  # Shape (num_envs, num_drones)
-        # Reward: penalize based on distance from the intersection point to the payload position
-        scaling_factor = 3
-        reward_downwash = 1 - torch.exp(
-            -torch.min(line_dist, dim=-1).values * scaling_factor
-        )  # Min distance from the payload
-        return reward_downwash
+        # The matrices are built from the quaternions here, not read from current_load_matrix / drone_rot_matrices:
+        # at reward time _get_dones has refreshed load_orientation but not current_load_matrix, and the geometric /
+        # ACCBR path of _apply_action refreshes drone_orientations but not drone_rot_matrices.
+        # eps: this reward used to take the plane normal as cross(R [0.275, 0, 0], R [0, 0.275, 0]), 0.275^2 times
+        # the unit normal downwash_reward uses, so its 1e-6 guard is 1e-6 / 0.275^2 against the unit normal.
+        return downwash_reward(
+            self.load_position,
+            matrix_from_quat(self.load_orientation),
+            self.drone_positions,
+            matrix_from_quat(self.drone_orientations),
+            eps=1e-6 / (0.275 * 0.275),
+        )
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         if not hasattr(self, "goal_pose_visualizer"):
