@@ -58,6 +58,8 @@ class MARLHoverEnv(DirectMARLEnv):
         # The cable body at the drone end. A rigid rod is one body, so both ends are the same.
         self._rope_top_idx = self.robot.find_bodies(cfg.rope_top_name or cfg.rope_name)[0]
 
+        self._keep_com_offsets_cached()
+
         # configuration
         self._num_drones = len(self._falcon_idx)
         self._control_mode = cfg.control_mode
@@ -939,6 +941,20 @@ class MARLHoverEnv(DirectMARLEnv):
 
         return terminated, time_outs
 
+    def _keep_com_offsets_cached(self) -> None:
+        """Read the bodies' centre-of-mass offsets once and stop Isaac Lab from re-reading them.
+
+        PhysX keeps them on the CPU, and Isaac Lab 2.3 copies all of them to the GPU (get_coms) after every physics
+        step in which body_com_* or body_link_vel_w is read: ~3 ms at 2048 envs, up to 8 times per policy step, with
+        the GPU waiting. They never change in these tasks (resets randomize masses, not centres of mass). This marks
+        ArticulationData's private cache buffer as never stale; write_joint_position_to_sim marks it stale again, so
+        _reset_idx calls this after its writes. Drop it if an event ever randomizes centres of mass.
+        """
+        data = self.robot.data
+        if hasattr(data, "_body_com_pose_b"):
+            data.body_com_pose_b
+            data._body_com_pose_b.timestamp = float("inf")
+
     def _reset_idx(self, env_ids: Sequence[int] | torch.Tensor | None):
         if env_ids is None:
             env_ids = self.robot._ALL_INDICES
@@ -1052,6 +1068,9 @@ class MARLHoverEnv(DirectMARLEnv):
         for agent in self.cfg.possible_agents:
             self.prev_actions[agent][env_ids] = 0.0
             self.actions[agent][env_ids] = 0.0
+
+        # the joint-state write above marked the centre-of-mass offsets stale
+        self._keep_com_offsets_cached()
 
         # if self.common_step_counter > self.cfg.range_curriculum_steps:
         #     self.cfg.goal_range ={
