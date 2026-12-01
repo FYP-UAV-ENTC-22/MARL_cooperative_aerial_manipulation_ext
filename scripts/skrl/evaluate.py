@@ -202,6 +202,12 @@ def main():
         # the last settle_steps errors of each episode, written round-robin
         pos_ring = torch.zeros(n, settle_steps, device=device)
         ori_ring = torch.zeros(n, settle_steps, device=device)
+        # how hard the drones are thrown about, where the task exposes them: their rotation rate (mean square over the
+        # drones) and the speed their setpoints are commanded at
+        falcons = getattr(base, "_falcon_idx", None)
+        setpoint = getattr(base, "setpoint", None)
+        rate_ring = torch.zeros(n, settle_steps, device=device)
+        speed_ring = torch.zeros(n, settle_steps, device=device)
         finished = {
             k: []
             for k in (
@@ -214,6 +220,8 @@ def main():
                 "final_ori",
                 "reach_step",
                 "reasons",
+                "settled_rate",
+                "settled_speed",
             )
         }
         envs = torch.arange(n, device=device)
@@ -238,6 +246,11 @@ def main():
             video_t = ep_len[0].item() * base.step_dt if video is not None else 0.0
             pos_ring[envs, ep_len % settle_steps] = pos_err
             ori_ring[envs, ep_len % settle_steps] = ori_err
+            if falcons is not None:
+                drone_rate = base.robot.data.body_ang_vel_w[:, falcons].norm(dim=-1)  # (envs, drones), rad/s
+                rate_ring[envs, ep_len % settle_steps] = drone_rate.pow(2).mean(dim=-1)
+            if setpoint is not None:
+                speed_ring[envs, ep_len % settle_steps] = setpoint.velocity.norm(dim=-1).mean(dim=-1)
             reach_step = torch.where((reach_step < 0) & (pos_err < args_cli.reach_m), ep_len, reach_step)
 
             reasons = torch.zeros(n, dtype=torch.long, device=device)
@@ -256,8 +269,10 @@ def main():
                 finished["final_ori"].append(ori_err[ids])
                 finished["reach_step"].append(reach_step[ids])
                 finished["reasons"].append(torch.where(term[ids], reasons[ids], torch.zeros_like(reasons[ids])))
+                finished["settled_rate"].append((rate_ring[ids].sum(dim=1) / valid).sqrt())
+                finished["settled_speed"].append(speed_ring[ids].sum(dim=1) / valid)
                 ep_return[ids], ep_len[ids], reach_step[ids] = 0.0, 0, -1
-                pos_ring[ids], ori_ring[ids] = 0.0, 0.0
+                pos_ring[ids], ori_ring[ids], rate_ring[ids], speed_ring[ids] = 0.0, 0.0, 0.0, 0.0
 
             if video is not None:
                 frame = np.array(base.render(), dtype=np.uint8, copy=True)
@@ -273,6 +288,8 @@ def main():
                     f"payload position error {pos_err[0].item():.3f} m",
                     f"payload orientation error {math.degrees(ori_err[0].item()):.0f} deg",
                 ]
+                if falcons is not None:
+                    top.append(f"drone rotation rate {drone_rate[0].mean().item():.2f} rad/s (mean of the drones)")
                 if banner_steps > 0:
                     top.append(banner)
                     banner_steps -= 1
@@ -317,6 +334,9 @@ def main():
                 str(x): (f["settled_pos"][timeout] < x).float().mean().item() if timeout.any() else None
                 for x in (0.05, 0.1, 0.2, 0.3)
             },
+            # RMS over the window and the drones; about 0.05 rad/s for drones holding still under RAPTOR alone
+            "settled_drone_rotation_rate_rms_rad_s": stats(f["settled_rate"][timeout]) if falcons is not None else None,
+            "settled_setpoint_speed_m_s": stats(f["settled_speed"][timeout]) if setpoint is not None else None,
         },
         f"reached_{args_cli.reach_m}m_fraction": reached.float().mean().item(),
         f"time_to_reach_{args_cli.reach_m}m_s": stats(f["reach_step"][reached], dt),

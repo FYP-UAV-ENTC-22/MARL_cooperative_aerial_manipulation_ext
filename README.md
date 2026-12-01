@@ -135,7 +135,7 @@ To gather data and plot results of the played episode, add the `--save_plots` fl
 
 `TASK=Isaac-castor-s500-px4-payload-decentralized-hovering-v0 EXPERIMENT_DIR=mappo_castor_s500_px4_hover NUM_ENVS=4096 ITERATIONS=2000 SKRL_PATH=<skrl fork checkout> scripts/skrl/train_resumable.sh agent.agent.mini_batches=8`
 
-`scripts/skrl/evaluate.py` runs a checkpoint over whole episodes and writes a JSON summary to `<run>/eval/`. The summary includes early terminations and their causes, the payload's position and orientation errors over the last 5 s of each episode, and the time to reach the goal. The policy uses its mean action by default; `--stochastic` samples actions as in training. `--video` records environment 0 with the errors written on every frame (this needs `ffmpeg`):
+`scripts/skrl/evaluate.py` runs a checkpoint over whole episodes and writes a JSON summary to `<run>/eval/`. The summary includes early terminations and their causes, the payload's position and orientation errors over the last 5 s of each episode, and the time to reach the goal. For the hover tasks it also reports how fast the drones rotate and how fast their setpoints are commanded to move over that window, which shows shaking. The policy uses its mean action by default; `--stochastic` samples actions as in training. `--video` records environment 0 with the errors written on every frame (this needs `ffmpeg`):
 
 `python3 scripts/skrl/evaluate.py --headless --task=Isaac-castor-s500-px4-payload-decentralized-hovering-v0 --checkpoint=$(PATH_TO_PT_FILE) --num_envs=1024`
 
