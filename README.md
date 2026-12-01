@@ -130,6 +130,19 @@ To play with the learned agent, you can run the `play.py` script. This will load
 
 To gather data and plot results of the played episode, add the `--save_plots` flag, this will plot several statistics against time such as metrics (for each task), payload and drone states over time.
 
+### Long runs and evaluation
+`scripts/skrl/train_resumable.sh` trains for a fixed number of iterations and, if the process dies, resumes from the newest checkpoint for the iterations still to go. Size a run by time: iterations = hours × 3600 × steps/s ÷ rollouts. The header of the script lists its variables. For example, an 8-hour run of the S500 + PX4 hover task with 4096 environments:
+
+`TASK=Isaac-castor-s500-px4-payload-decentralized-hovering-v0 EXPERIMENT_DIR=mappo_castor_s500_px4_hover NUM_ENVS=4096 ITERATIONS=2000 SKRL_PATH=<skrl fork checkout> scripts/skrl/train_resumable.sh agent.agent.mini_batches=8`
+
+`scripts/skrl/evaluate.py` runs a checkpoint over whole episodes and writes a JSON summary to `<run>/eval/`. The summary includes early terminations and their causes, the payload's position and orientation errors over the last 5 s of each episode, and the time to reach the goal. The policy uses its mean action by default; `--stochastic` samples actions as in training. `--video` records environment 0 with the errors written on every frame (this needs `ffmpeg`):
+
+`python3 scripts/skrl/evaluate.py --headless --task=Isaac-castor-s500-px4-payload-decentralized-hovering-v0 --checkpoint=$(PATH_TO_PT_FILE) --num_envs=1024`
+
+`python3 scripts/skrl/evaluate.py --headless --task=Isaac-castor-s500-px4-payload-decentralized-hovering-v0 --checkpoint=$(PATH_TO_PT_FILE) --num_envs=1 --episodes=4 --video`
+
+`scripts/tools/export_tb_scalars.py` exports a run's TensorBoard scalars to JSON. `scripts/tools/profile_env_step.py` and `scripts/tools/profile_raptor_substep.py` time the parts of an environment step. `scripts/tools/check_com_cache.py` and `scripts/tools/check_downwash_isaac.py` check, in the simulator, the hover env's centre-of-mass cache and its downwash reward.
+
 ## Code formatting
 
 We have a pre-commit template to automatically format your code.
