@@ -45,6 +45,11 @@ class MARLHoverCastorS500Px4EnvCfg(MARLHoverCastorS500EnvCfg):
     hold_still_weight = 0.5
     flight_stack: FlightStackCfg | None = FlightStackCfg()
 
+    # Unit actions are the full setpoint_max_speed (1 m/s); smaller ones are slower. Without the clamp the first
+    # policy (2026-11-30) grew its actions to ~32, so every setpoint always moved at 1 m/s and held the payload by
+    # circling ~3.4 times a second: the drones wobbled at 3.3 Hz, 3.7 rad/s RMS against 0.05 rad/s at rest.
+    action_clip = 1.0
+
     # The flight stack makes the errors and delays the policy sees; the S500 task's stand-ins are off.
     drone_pos_noise_std = 0.0
     drone_rot_noise_std = 0.0

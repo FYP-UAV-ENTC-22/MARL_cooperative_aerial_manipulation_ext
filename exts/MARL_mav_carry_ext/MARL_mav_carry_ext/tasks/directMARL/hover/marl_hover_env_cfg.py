@@ -245,6 +245,11 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     # Upper bound on how fast a setpoint may move. The policy's actions are unbounded, so without it
     # setpoint_step_scale is only the speed at unit action. None: no bound.
     setpoint_max_speed: float | None = None  # m/s
+    # Clamp every action component to [-action_clip, action_clip] before it is used (setpoints and the smoothness
+    # reward). The Gaussian policy itself is unbounded: with setpoint_max_speed and no clip, a policy can grow its
+    # actions far past unit size, after which it can only pick a direction at full speed, never slow down or stop.
+    # None: no clamp.
+    action_clip: float | None = None
     # Anti-windup only: caps how far the setpoint can run ahead of a drone that cannot keep
     # up. It must stay well ABOVE RAPTOR's 0.5 m error clip -- a leash tighter than the clip
     # binds during normal tracking and drags the setpoint along behind a drifting drone,

@@ -275,6 +275,8 @@ class MARLHoverEnv(DirectMARLEnv):
         light_cfg.func("/World/Light", light_cfg)
 
     def _pre_physics_step(self, actions: dict[str, torch.Tensor]) -> None:
+        if self.cfg.action_clip is not None:
+            actions = {agent: a.clamp(-self.cfg.action_clip, self.cfg.action_clip) for agent, a in actions.items()}
         for agent in self.cfg.possible_agents:
             # terms used for smoothness reward, current and previously calculated actions
             self.prev_actions[agent][:] = self.actions[agent]

@@ -14,7 +14,9 @@ models:
     clip_actions: False
     clip_log_std: True
     min_log_std: -20.0
-    max_log_std: 2.0
+    # std <= e^0 = 1, a full-speed action. At 2.0 the std climbed to e^2 = 7.4 by 16% of the first run (2026-11-30),
+    # and the policy then grew its unbounded actions to ~32 so their direction survived the noise.
+    max_log_std: 0.0
     initial_log_std: 0.0
     network:
       - name: net
@@ -78,7 +80,7 @@ agent:
   ratio_clip: 0.1
   value_clip: 0.1
   clip_predicted_values: True
-  entropy_loss_scale: 0.01
+  entropy_loss_scale: 0.001  # 0.01 alone pushed the std to its ceiling and held it there
   value_loss_scale: 1.0
   kl_threshold: 0.0
   rewards_shaper_scale: 1.0
@@ -86,7 +88,7 @@ agent:
   # logging and checkpoint
   experiment:
     directory: "mappo_castor_s500_px4_hover"
-    experiment_name: "s500_px4_v1"
+    experiment_name: "s500_px4_v2"  # v2: actions clamped to [-1, 1] (env action_clip), std <= 1
     write_interval: 100
     checkpoint_interval: 5000
 
