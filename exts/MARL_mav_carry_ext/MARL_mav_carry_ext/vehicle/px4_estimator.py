@@ -27,9 +27,8 @@ fixed, not EKF2's time-varying ones: they are to be set against a log of the rea
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 import torch
+from dataclasses import dataclass, field
 
 from ..common import draw_gaussian, draw_uniform, rotvec_to_matrix
 from .sensors import GnssCfg, ImuCfg, LowPass2
@@ -183,22 +182,24 @@ class Px4Estimator:
         # an RTK fix
         self._steps += 1
         fix = ((self._steps + self.gnss_phase) % self.gnss_every == 0).unsqueeze(-1)
-        if fix.any():
-            pos_innovation = self.gnss_bias + torch.randn_like(position) * self.gnss_pos_noise - self.filter_pos_error
-            vel_innovation = torch.randn_like(velocity) * self.gnss_vel_noise - self.filter_vel_error
-            pos_step = torch.where(fix, cfg.gnss_pos_gain * pos_innovation, torch.zeros_like(position))
-            vel_step = torch.where(
-                fix,
-                cfg.gnss_vel_gain * vel_innovation + cfg.gnss_pos_to_vel_gain * cfg.gnss_pos_gain * pos_innovation,
-                torch.zeros_like(velocity),
-            )
-            self.accel_correction += torch.where(
-                fix, cfg.gnss_vel_to_accel_gain * vel_innovation, torch.zeros_like(velocity)
-            )
-            self.filter_pos_error += pos_step
-            self.filter_vel_error += vel_step
-            self.pos_remainder -= pos_step
-            self.vel_remainder -= vel_step
+        # Computed on every step and masked, with no `if fix.any()`: that check made the CPU wait for the GPU on
+        # every physics step, and it cannot be captured in a CUDA graph. With thousands of drones some drone has a
+        # fix on practically every step anyway, so the work is the same.
+        pos_innovation = self.gnss_bias + torch.randn_like(position) * self.gnss_pos_noise - self.filter_pos_error
+        vel_innovation = torch.randn_like(velocity) * self.gnss_vel_noise - self.filter_vel_error
+        pos_step = torch.where(fix, cfg.gnss_pos_gain * pos_innovation, torch.zeros_like(position))
+        vel_step = torch.where(
+            fix,
+            cfg.gnss_vel_gain * vel_innovation + cfg.gnss_pos_to_vel_gain * cfg.gnss_pos_gain * pos_innovation,
+            torch.zeros_like(velocity),
+        )
+        self.accel_correction += torch.where(
+            fix, cfg.gnss_vel_to_accel_gain * vel_innovation, torch.zeros_like(velocity)
+        )
+        self.filter_pos_error += pos_step
+        self.filter_vel_error += vel_step
+        self.pos_remainder -= pos_step
+        self.vel_remainder -= vel_step
 
         # what PX4 publishes at this instant; everything else keeps its last value
         new_attitude = (self._steps % self.attitude_every == 0)[..., None, None]

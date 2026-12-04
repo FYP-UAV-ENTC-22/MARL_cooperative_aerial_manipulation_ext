@@ -34,7 +34,9 @@ class LagBuffer:
     def __init__(self, length: int, num_envs: int, shape: tuple[int, ...], device, per_reader: bool = False):
         self.length = max(int(length), 1)
         self.data = torch.zeros(self.length, num_envs, *shape, device=device)
-        self.head = 0
+        # where the newest sample is: a one-element tensor, not a Python int, so a push can be captured in a CUDA
+        # graph (a Python int would be frozen into the graph at capture)
+        self.head = torch.zeros(1, dtype=torch.long, device=device)
         self.per_reader = per_reader
         self._envs = torch.arange(num_envs, device=device)
         self._readers = torch.arange(shape[0], device=device) if per_reader else None
@@ -44,8 +46,8 @@ class LagBuffer:
         self.data[:, env_ids] = value
 
     def push(self, value: torch.Tensor) -> None:
-        self.head = (self.head + 1) % self.length
-        self.data[self.head] = value
+        self.head.add_(1).remainder_(self.length)
+        self.data.index_copy_(0, self.head, value.unsqueeze(0))
 
     def read(self, lag: torch.Tensor) -> torch.Tensor:
         index = (self.head - lag.clamp(0, self.length - 1)) % self.length
