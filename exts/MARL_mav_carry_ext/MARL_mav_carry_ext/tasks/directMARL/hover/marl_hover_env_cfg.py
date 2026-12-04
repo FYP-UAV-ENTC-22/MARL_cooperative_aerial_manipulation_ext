@@ -254,6 +254,10 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     # _keep_com_offsets_cached). Only a speed switch: results are identical either way; turn it off if an event
     # randomizes centres of mass.
     cache_com_offsets: bool = True
+    # Run the flight stack, RAPTOR and the motor models of each physics step as one CUDA graph (MARLHoverEnv.
+    # _raptor_core, common/cuda_graph.py). Their hundreds of small kernels cost ~16 ms per policy step in launches
+    # alone; the results are the same, the random draws come from a different stream. CUDA devices only.
+    raptor_cuda_graph: bool = False
     # Anti-windup only: caps how far the setpoint can run ahead of a drone that cannot keep
     # up. It must stay well ABOVE RAPTOR's 0.5 m error clip -- a leash tighter than the clip
     # binds during normal tracking and drags the setpoint along behind a drifting drone,

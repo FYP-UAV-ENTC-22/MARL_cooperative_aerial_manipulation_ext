@@ -14,6 +14,7 @@ from collections.abc import Sequence
 
 from MARL_mav_carry_ext.controllers import GeometricController, IndiController, RaptorController
 from MARL_mav_carry_ext.controllers.motor_model import RotorMotor
+from MARL_mav_carry_ext.common import CapturedStep
 from MARL_mav_carry_ext.controllers.raptor import action_to_omega, assemble_observation
 from MARL_mav_carry_ext.planning import SetpointIntegrator, policy_frame
 from MARL_mav_carry_ext.rewards import downwash_reward
@@ -208,6 +209,12 @@ class MARLHoverEnv(DirectMARLEnv):
             self._payload_obs_delay = DelayBuffer(cfg.payload_obs_delay_steps, self.num_envs, device=self.device)
             self._payload_obs_delay.set_time_lag(cfg.payload_obs_delay_steps)
         self.sampling_time = self.sim.get_physics_dt() * self.cfg.low_level_decimation
+        # The payload's true pose for the flight stack, copied here each physics step: reading the simulator cannot
+        # be part of a CUDA graph, so _raptor_core takes it from these fixed tensors (cfg.raptor_cuda_graph).
+        self._payload_pos_in = torch.zeros(self.num_envs, 3, device=self.device)
+        self._payload_rot_in = torch.eye(3, device=self.device).repeat(self.num_envs, 1, 1)
+        self._raptor_graph: CapturedStep | None = None
+        self._raptor_eager_calls = 0
 
         # load buffers
         self.load_position = torch.zeros(self.num_envs, 3, device=self.device)
@@ -429,11 +436,52 @@ class MARLHoverEnv(DirectMARLEnv):
     def _compute_raptor_thrusts(self) -> None:
         """Run the RAPTOR inner loop for every drone and turn its output into rotor forces.
 
-        Mirrors the observation assembly the flight controller performs in
-        ``mc_raptor.cpp:344``. The sign flips there are PX4's NED/FRD -> FLU conversion and
-        are deliberately absent here: Isaac is already FLU.
+        Reads the simulator here, then runs _raptor_core, as one CUDA graph when cfg.raptor_cuda_graph is set.
         """
         self._read_drone_state()
+        if self.stack is not None:
+            payload = self.robot.data.body_com_state_w[:, self._payload_idx].squeeze(1)
+            self._payload_pos_in[:] = payload[:, :3] - self.scene.env_origins
+            self._payload_rot_in[:] = matrix_from_quat(payload[:, 3:7])
+
+        if not (self.cfg.raptor_cuda_graph and torch.device(self.device).type == "cuda"):
+            self._raptor_core()
+            return
+        if self._raptor_graph is None:
+            if self._raptor_eager_calls == 0:
+                # one eager call first, so state the models create on first use exists before capture
+                self._raptor_eager_calls += 1
+                self._raptor_core()
+                return
+            objects = [self.raptor, *self.motor_models.values(), self.setpoint]
+            if self.stack is not None:
+                objects.append(self.stack)
+            names = (
+                "drone_positions",
+                "drone_orientations",
+                "drone_rot_matrices",
+                "drone_linear_velocities",
+                "drone_angular_velocities",
+                "_payload_pos_in",
+                "_payload_rot_in",
+                "_raptor_frame_rotation",
+                "_rotor_permutation",
+                "_drag_coefficients",
+                "_drag_forces",
+                "_thrust_scale",
+                "_forces",
+                "_moments",
+            )
+            self._raptor_graph = CapturedStep(self._raptor_core, objects=objects, attributes=[(self, names)])
+        self._raptor_graph()
+
+    def _raptor_core(self) -> None:
+        """Flight stack, RAPTOR and motors for one physics step, from the drone state already read.
+
+        Plain PyTorch on the environment's own tensors, with no CPU synchronization, so that it can run as one CUDA
+        graph. Mirrors the observation assembly the flight controller performs in ``mc_raptor.cpp:344``. The sign
+        flips there are PX4's NED/FRD -> FLU conversion and are deliberately absent here: Isaac is already FLU.
+        """
         # The simulator reports angular velocity in the world frame; RAPTOR expects it in the body frame, as the
         # INDI controller also assumes (indi.py:101).
         angular_velocity_body = quat_apply_inverse(self.drone_orientations, self.drone_angular_velocities)
@@ -450,14 +498,13 @@ class MARLHoverEnv(DirectMARLEnv):
             )
         else:
             # PX4's estimate of the drone, and the setpoint as it has arrived over the link
-            payload = self.robot.data.body_com_state_w[:, self._payload_idx].squeeze(1)
             self.stack.step(
                 self.drone_positions,
                 self.drone_rot_matrices,
                 self.drone_linear_velocities,
                 angular_velocity_body,
-                payload[:, :3] - self.scene.env_origins,
-                matrix_from_quat(payload[:, 3:7]),
+                self._payload_pos_in,
+                self._payload_rot_in,
             )
             inputs = self.stack.raptor_inputs()
 
