@@ -953,7 +953,7 @@ class MARLHoverEnv(DirectMARLEnv):
         _reset_idx calls this after its writes. Drop it if an event ever randomizes centres of mass.
         """
         data = self.robot.data
-        if hasattr(data, "_body_com_pose_b"):
+        if self.cfg.cache_com_offsets and hasattr(data, "_body_com_pose_b"):
             data.body_com_pose_b
             data._body_com_pose_b.timestamp = float("inf")
 

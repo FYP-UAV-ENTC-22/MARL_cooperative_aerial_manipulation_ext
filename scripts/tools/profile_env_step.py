@@ -8,6 +8,7 @@ down a little, so the parts add up to slightly more than the plain step). ``--cp
 """
 
 import argparse
+import ast
 import time
 
 from isaaclab.app import AppLauncher
@@ -17,6 +18,13 @@ parser.add_argument("--task", default="Isaac-castor-s500-px4-payload-decentraliz
 parser.add_argument("--num_envs", type=int, default=2048)
 parser.add_argument("--steps", type=int, default=60)
 parser.add_argument("--debug_vis", type=int, default=-1, help="-1 keeps the config's setting, 0 off, 1 on")
+parser.add_argument(
+    "--set",
+    nargs="*",
+    default=[],
+    metavar="NAME=VALUE",
+    help="env config fields to set first, e.g. cache_com_offsets=False (Python literals)",
+)
 parser.add_argument("--cprofile", type=int, default=0, help="1 adds a cProfile of 30 steps")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -37,11 +45,17 @@ from isaaclab_tasks.utils import parse_env_cfg
 cfg = parse_env_cfg(args.task, device="cuda:0", num_envs=args.num_envs)
 if args.debug_vis >= 0:
     cfg.debug_vis = bool(args.debug_vis)
+for item in args.set:
+    name, value = item.split("=", 1)
+    if not hasattr(cfg, name):
+        raise SystemExit(f"env config has no field {name!r}")
+    setattr(cfg, name, ast.literal_eval(value))
 env = gym.make(args.task, cfg=cfg)
 env.reset(seed=0)
 u = env.unwrapped
 print(
-    f"[PROF] task={args.task} num_envs={u.num_envs} debug_vis={u.cfg.debug_vis} decimation={u.cfg.decimation} "
+    "[PROF]"
+    f" task={args.task} num_envs={u.num_envs} set={args.set} debug_vis={u.cfg.debug_vis} decimation={u.cfg.decimation} "
     f"physics_dt={u.physics_dt:.5f} control_mode={getattr(u.cfg, 'control_mode', '?')}",
     flush=True,
 )

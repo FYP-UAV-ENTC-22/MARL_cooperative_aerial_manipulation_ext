@@ -250,6 +250,10 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     # actions far past unit size, after which it can only pick a direction at full speed, never slow down or stop.
     # None: no clamp.
     action_clip: float | None = None
+    # Read the bodies' centre-of-mass offsets once instead of after every physics step (MARLHoverEnv.
+    # _keep_com_offsets_cached). Only a speed switch: results are identical either way; turn it off if an event
+    # randomizes centres of mass.
+    cache_com_offsets: bool = True
     # Anti-windup only: caps how far the setpoint can run ahead of a drone that cannot keep
     # up. It must stay well ABOVE RAPTOR's 0.5 m error clip -- a leash tighter than the clip
     # binds during normal tracking and drags the setpoint along behind a drifting drone,
