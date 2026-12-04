@@ -141,7 +141,13 @@ To gather data and plot results of the played episode, add the `--save_plots` fl
 
 `python3 scripts/skrl/evaluate.py --headless --task=Isaac-castor-s500-px4-payload-decentralized-hovering-v0 --checkpoint=$(PATH_TO_PT_FILE) --num_envs=1 --episodes=4 --video`
 
-`scripts/tools/export_tb_scalars.py` exports a run's TensorBoard scalars to JSON. `scripts/tools/profile_env_step.py` and `scripts/tools/profile_raptor_substep.py` time the parts of an environment step. `scripts/tools/check_com_cache.py` and `scripts/tools/check_downwash_isaac.py` check, in the simulator, the hover env's centre-of-mass cache and its downwash reward.
+`scripts/tools/export_tb_scalars.py` exports a run's TensorBoard scalars to JSON. `scripts/tools/profile_env_step.py` and `scripts/tools/profile_raptor_substep.py` time the parts of an environment step (`--set NAME=VALUE` sets env config fields first, e.g. `--set raptor_cuda_graph=True`). `scripts/tools/check_com_cache.py` and `scripts/tools/check_downwash_isaac.py` check, in the simulator, the hover env's centre-of-mass cache and its downwash reward.
+
+### Training speed switches (hover env)
+Both are env config fields, so they can be set as Hydra overrides on `train.py`, for example `env.raptor_cuda_graph=true`.
+
+- `cache_com_offsets` (default `True`): the bodies' centre-of-mass offsets are read once, not re-copied from the CPU after every physics step. On the S500 + PX4 task it makes an environment step 1.8× faster at 2048 envs and 2.5× at 4096. Turn it off only if an event randomizes centres of mass.
+- `raptor_cuda_graph` (default `False`): the flight-stack model, RAPTOR and the motor models of each physics step run as one CUDA graph (`common/cuda_graph.py`). On the S500 + PX4 task an environment step goes from 47 to 38 ms at 2048 envs and from 63 to 57 ms at 4096. The results are identical; only the random draws come from a different stream. `tests/test_cuda_graph.py` (CUDA only) and `scripts/tools/check_raptor_graph.py` (in the real env) check the graph against eager execution.
 
 ## Code formatting
 
