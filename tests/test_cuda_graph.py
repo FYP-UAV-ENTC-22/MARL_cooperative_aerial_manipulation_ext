@@ -21,6 +21,10 @@ _root = Path(__file__).resolve().parents[1] / "exts/MARL_mav_carry_ext/MARL_mav_
 _stub = types.ModuleType("MARL_mav_carry_ext")
 _stub.__path__ = [str(_root)]
 sys.modules.setdefault("MARL_mav_carry_ext", _stub)
+# controllers/__init__ imports the geometric controller, which needs Isaac Lab; raptor.py and motor_model.py do not
+_controllers = types.ModuleType("MARL_mav_carry_ext.controllers")
+_controllers.__path__ = [str(_root / "controllers")]
+sys.modules.setdefault("MARL_mav_carry_ext.controllers", _controllers)
 
 from MARL_mav_carry_ext.common import CapturedStep  # noqa: E402
 from MARL_mav_carry_ext.vehicle import FlightStack, FlightStackCfg  # noqa: E402
