@@ -20,7 +20,11 @@ models:
     initial_log_std: 0.0
     network:
       - name: net
-        input: STATES
+        # Each drone's own observation (135: its frames of the payload, itself, the goal, its slot one-hot; 3-frame
+        # history). In skrl >= 2.0 (the jackzeng fork re-based on 2.1.0) STATES is the environment's global state
+        # (84, the same for every agent): a policy fed it gives all three drones identical actions, so the payload
+        # can only be translated, never tilted or turned. skrl 1.x read STATES as the observation.
+        input: OBSERVATIONS
         layers: [1024, 512, 256, 128]
         activations: elu
     output: ACTIONS
@@ -29,7 +33,7 @@ models:
     clip_actions: False
     network:
       - name: net
-        input: STATES
+        input: STATES  # the centralized critic: the global state, used in training only
         layers: [1024, 512, 256, 128]
         activations: elu
     output: ONE
