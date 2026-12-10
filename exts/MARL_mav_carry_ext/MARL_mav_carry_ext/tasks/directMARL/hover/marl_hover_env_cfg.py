@@ -7,6 +7,7 @@
 import math
 
 from MARL_mav_carry_ext.assets import FLYCRANE_CFG
+from MARL_mav_carry_ext.vehicle import FlightStackCfg
 
 import isaaclab.envs.mdp as mdp
 import isaaclab.sim as sim_utils
@@ -230,11 +231,33 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     payload_pos_noise_std = 0.0  # m
     payload_rot_noise_std = 0.0  # rad
 
+    # The point on each drone that the task calls its position, for the policy, RAPTOR, rewards and terminations
+    # alike: "com" is the body's centre of mass, "origin" the body frame's origin, which is the point PX4 estimates
+    # and RAPTOR flies on the aircraft.
+    drone_point: str = "com"
+    # PX4's estimator, the DDS and Wi-Fi links and the ESCs between the simulated bodies and the two controllers
+    # (vehicle/flight_stack.py). None: RAPTOR and the policy are given the true state, with the noise and delay
+    # configured above for the policy.
+    flight_stack: FlightStackCfg | None = None
+
     # RAPTOR setpoint generation
     setpoint_step_scale = 0.05  # m per high-level tick -> 2.5 m/s of authority at 50 Hz
     # Upper bound on how fast a setpoint may move. The policy's actions are unbounded, so without it
     # setpoint_step_scale is only the speed at unit action. None: no bound.
     setpoint_max_speed: float | None = None  # m/s
+    # Clamp every action component to [-action_clip, action_clip] before it is used (setpoints and the smoothness
+    # reward). The Gaussian policy itself is unbounded: with setpoint_max_speed and no clip, a policy can grow its
+    # actions far past unit size, after which it can only pick a direction at full speed, never slow down or stop.
+    # None: no clamp.
+    action_clip: float | None = None
+    # Read the bodies' centre-of-mass offsets once instead of after every physics step (MARLHoverEnv.
+    # _keep_com_offsets_cached). Only a speed switch: results are identical either way; turn it off if an event
+    # randomizes centres of mass.
+    cache_com_offsets: bool = True
+    # Run the flight stack, RAPTOR and the motor models of each physics step as one CUDA graph (MARLHoverEnv.
+    # _raptor_core, common/cuda_graph.py). Their hundreds of small kernels cost ~16 ms per policy step in launches
+    # alone; the results are the same, the random draws come from a different stream. CUDA devices only.
+    raptor_cuda_graph: bool = False
     # Anti-windup only: caps how far the setpoint can run ahead of a drone that cannot keep
     # up. It must stay well ABOVE RAPTOR's 0.5 m error clip -- a leash tighter than the clip
     # binds during normal tracking and drags the setpoint along behind a drifting drone,
@@ -262,6 +285,15 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     action_smoothness_weight = 0.5  # now penalises setpoint jerk, i.e. trajectory smoothness
     force_penalty_weight = 0.5
     downwash_rew_weight = 0.5
+    # Holding still at the goal: a bonus of weight * exp(-(payload position error / gate)^2) * exp(-mean drone
+    # speed / speed scale). The other terms barely see a small oscillation of the drones under a payload that is
+    # already at its goal; this one pays for a calm hover there and nothing on the way. 0: off.
+    # The scales are set from the flight-stack task's policy at step 75,000, late in its episodes (median payload
+    # error 0.084 m, median mean drone speed 0.17 m/s): it collects about 30% of the bonus, so there is a slope to
+    # climb. Tighter scales (0.10 m, 0.05 m/s) gave it under 5%.
+    hold_still_weight = 0.0
+    hold_still_goal_gate = 0.20  # m
+    hold_still_speed_scale = 0.15  # m/s
 
     # goal terms
     goal_range = {
