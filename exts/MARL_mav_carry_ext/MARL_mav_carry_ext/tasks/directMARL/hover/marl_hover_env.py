@@ -19,7 +19,7 @@ from MARL_mav_carry_ext.controllers.raptor import action_to_omega, assemble_obse
 from MARL_mav_carry_ext.planning import SetpointIntegrator, policy_frame
 from MARL_mav_carry_ext.rewards import downwash_reward
 from MARL_mav_carry_ext.tasks.managerbased.mdp_llc.utils import get_drone_pdist, get_drone_rpos
-from MARL_mav_carry_ext.vehicle import FlightStack, raptor_core_observation
+from MARL_mav_carry_ext.vehicle import DroneTeams, FlightStack, draw_teams, raptor_core_observation
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import Articulation, RigidObject
@@ -190,6 +190,9 @@ class MARLHoverEnv(DirectMARLEnv):
         self.cable_slack = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.drone_overspeed = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._drone_speed = torch.zeros(self.num_envs, self._num_drones, device=self.device)
+        self._drone_separation = torch.full((self.num_envs,), float("inf"), device=self.device)
+        # the policy step at which each environment's goal changes this episode (goal_change_time_range); -1: never
+        self._goal_change_step = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
         # each agent's observation frame can arrive late, by a number of policy steps fixed for the episode
         self._frame_delays = None
         if cfg.obs_delay_steps_range[1] > 0:
@@ -203,6 +206,10 @@ class MARLHoverEnv(DirectMARLEnv):
                 motor_model.tau_up = motor_model.tau_down = self._motor_tau
         # Per-environment thrust scale, resampled on reset: a worn propeller, a sagging battery.
         self._thrust_scale = torch.ones(self.num_envs, self._num_drones, 1, device=self.device)
+        # Teams of unequal drones; None: every drone is the asset's.
+        self.teams: DroneTeams | None = None
+        if cfg.drone_variation is not None:
+            self._vary_drones()
         # What the policy sees of the payload can lag and carry noise; the critic sees the truth.
         self._payload_obs_delay = None
         if cfg.payload_obs_delay_steps > 0:
@@ -244,6 +251,7 @@ class MARLHoverEnv(DirectMARLEnv):
                 "force_penalty",
                 "downwash_reward",
                 "slack_penalty",
+                "separation_penalty",
                 "hold_still",
             ]
         }
@@ -282,6 +290,10 @@ class MARLHoverEnv(DirectMARLEnv):
         light_cfg.func("/World/Light", light_cfg)
 
     def _pre_physics_step(self, actions: dict[str, torch.Tensor]) -> None:
+        if self.cfg.goal_change_time_range[1] > 0.0:
+            due = (self.episode_length_buf == self._goal_change_step).nonzero(as_tuple=False).squeeze(-1)
+            if len(due):
+                self._reset_target_pose(due)
         if self.cfg.action_clip is not None:
             actions = {agent: a.clamp(-self.cfg.action_clip, self.cfg.action_clip) for agent, a in actions.items()}
         for agent in self.cfg.possible_agents:
@@ -848,6 +860,13 @@ class MARLHoverEnv(DirectMARLEnv):
             over = ((self._drone_speed - self.cfg.drone_speed_soft_limit) / span).clamp(0.0, 1.0)
             reward_slack = reward_slack - self.cfg.drone_speed_penalty_weight * over.mean(dim=-1) * self.step_dt
 
+        # drones closer together than the soft separation limit
+        reward_separation = torch.zeros_like(reward_position)
+        if self.cfg.drone_separation_penalty_weight > 0.0:
+            soft, hard = self.cfg.drone_separation_soft_limit, self.cfg.drone_collision_threshold
+            close = ((soft - self._drone_separation) / (soft - hard)).clamp(0.0, 1.0)
+            reward_separation = -self.cfg.drone_separation_penalty_weight * close * self.step_dt
+
         # drones at rest once the payload is at its goal (true drone speed, as the speed limit above)
         reward_hold_still = torch.zeros_like(reward_position)
         if self.cfg.hold_still_weight > 0.0:
@@ -858,6 +877,7 @@ class MARLHoverEnv(DirectMARLEnv):
         rewards = {
             "hold_still": reward_hold_still,
             "slack_penalty": reward_slack,
+            "separation_penalty": reward_separation,
             "pos_reward": reward_position,
             "ori_reward": reward_orientation,
             "action_smoothness": reward_action_smoothness,
@@ -876,6 +896,7 @@ class MARLHoverEnv(DirectMARLEnv):
             + reward_effort
             + reward_downwash
             + reward_slack
+            + reward_separation
             + reward_hold_still
         )
 
@@ -941,6 +962,7 @@ class MARLHoverEnv(DirectMARLEnv):
         separation = (
             pdist.min(dim=-1).values.min(dim=-1).values
         )  # get the smallest distance between drones in the swarm
+        self._drone_separation = separation
         self.drone_collision = separation < self.cfg.drone_collision_threshold
 
         # bounding box
@@ -1004,12 +1026,65 @@ class MARLHoverEnv(DirectMARLEnv):
             data.body_com_pose_b
             data._body_com_pose_b.timestamp = float("inf")
 
+    def _vary_drones(self) -> None:
+        """Give every environment its team of unequal drones (vehicle/drone_variation.py), once, at start-up.
+
+        Mass and inertia are set in PhysX here, after the start-up mass events, whose draws they multiply; thrust and
+        motor lag follow at every reset. The propellers sit far out, so they take the inertia's ratio and the body
+        makes up the drone's mass.
+        """
+        cfg = self.cfg
+        if self._control_mode != "raptor" or cfg.motor_time_constant_range is None:
+            raise ValueError("drone_variation needs RAPTOR and motor_time_constant_range")
+        view = self.robot.root_physx_view
+        mass, inertia = view.get_masses().clone(), view.get_inertias().clone()  # PhysX keeps both on the CPU
+        default_mass = self.robot.data.default_mass[0]
+        payload_share = mass[:, self._payload_idx[0]] / self._num_drones
+        drones = []  # each drone's body, then its rotors
+        for i, body in enumerate(self._falcon_idx):
+            name = self.robot.body_names[body].removesuffix("base_link")
+            rotors = [j for j in self._falcon_rotor_idx if self.robot.body_names[j].startswith(name)]
+            drones.append((body, rotors))
+        full_thrust = 4.0 * cfg.motor_thrust_coeff * cfg.raptor_omega_max**2
+        weight = default_mass[[drones[0][0], *drones[0][1]]].sum().item() * abs(cfg.sim.gravity[2])
+        self.teams = draw_teams(
+            cfg.drone_variation, self.num_envs, self._num_drones, full_thrust / weight, self.device
+        )
+        mass_ratio, inertia_ratio, thrust_ratio = (
+            x.to(mass.device) for x in (self.teams.mass, self.teams.inertia, self.teams.thrust)
+        )
+        for i, (body, rotors) in enumerate(drones):
+            before = mass[:, [body, *rotors]].sum(dim=-1)
+            after = before * mass_ratio[:, i]
+            mass[:, rotors] = mass[:, rotors] * inertia_ratio[:, i : i + 1]
+            mass[:, body] = after - mass[:, rotors].sum(dim=-1)
+            inertia[:, [body, *rotors]] *= inertia_ratio[:, i].view(-1, 1, 1)
+            # rotors start an episode at the speed this drone hovers at
+            lift = (after + payload_share) / (before + payload_share) / thrust_ratio[:, i]
+            motor = self.motor_models[i]
+            speed = motor.init_omega * lift.sqrt().unsqueeze(-1).to(self.device)
+            motor.init_omega = speed.clamp(max=cfg.raptor_omega_max)
+            motor.current_omega = motor.init_omega.clone()
+        if not (mass > 0.0).all():
+            raise ValueError("drone_variation: a drone's propellers would outweigh it")
+        env_ids = torch.arange(self.num_envs, dtype=torch.int32, device=mass.device)
+        view.set_masses(mass, env_ids)
+        view.set_inertias(inertia, env_ids)
+        # one motor lag per drone; each motor model keeps a view of its own column
+        self._motor_tau = self._motor_tau.repeat(1, self._num_drones)
+        for i, motor_model in self.motor_models.items():
+            motor_model.tau_up = motor_model.tau_down = self._motor_tau[:, i : i + 1]
+
     def _reset_idx(self, env_ids: Sequence[int] | torch.Tensor | None):
         if env_ids is None:
             env_ids = self.robot._ALL_INDICES
         # reset articulation and rigid body attributes
         super()._reset_idx(env_ids)
         self._reset_target_pose(env_ids)
+        if self.cfg.goal_change_time_range[1] > 0.0:
+            low, high = self.cfg.goal_change_time_range
+            times = sample_uniform(low, high, (len(env_ids),), device=self.device)
+            self._goal_change_step[env_ids] = (times / self.step_dt).long()
 
         if self._cable_length_joint_ids is not None:
             low, high = self.cfg.cable_length_offset_range
@@ -1048,10 +1123,17 @@ class MARLHoverEnv(DirectMARLEnv):
             if self.cfg.motor_time_constant_range is not None:
                 low, high = self.cfg.motor_time_constant_range
                 self._motor_tau[env_ids] = sample_uniform(low, high, (len(env_ids), 1), device=self.device)
+                if self.teams is not None:
+                    low, high = self.cfg.drone_variation.motor_lag_s
+                    lags = sample_uniform(low, high, (len(env_ids), self._num_drones), device=self.device)
+                    varied = self.teams.varied[env_ids].unsqueeze(-1)
+                    self._motor_tau[env_ids] = torch.where(varied, lags, self._motor_tau[env_ids])
             low, high = self.cfg.thrust_scale_range
             self._thrust_scale[env_ids] = sample_uniform(
                 low, high, (len(env_ids), self._num_drones, 1), device=self.device
             )
+            if self.teams is not None:
+                self._thrust_scale[env_ids] *= self.teams.thrust[env_ids].unsqueeze(-1)
 
         for agent in self.cfg.possible_agents:
             # self.setpoint_delay_buffers[agent].reset(env_ids)

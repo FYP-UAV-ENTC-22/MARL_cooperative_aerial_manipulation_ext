@@ -7,7 +7,7 @@
 import math
 
 from MARL_mav_carry_ext.assets import FLYCRANE_CFG
-from MARL_mav_carry_ext.vehicle import FlightStackCfg
+from MARL_mav_carry_ext.vehicle import DroneVariationCfg, FlightStackCfg
 
 import isaaclab.envs.mdp as mdp
 import isaaclab.sim as sim_utils
@@ -172,6 +172,10 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     cable_collision_threshold = 0.2
     cable_collision_num_points = 10
     drone_collision_threshold = 0.6
+    # The reward is penalised while two drones are closer than drone_separation_soft_limit, growing linearly up to the
+    # full weight at drone_collision_threshold, where the episode ends. 0: off.
+    drone_separation_soft_limit = 2.0  # m
+    drone_separation_penalty_weight = 0.0
     bounding_box_threshold = 5.0
     # A limit on how fast a drone itself may fly, as opposed to its setpoint. Above drone_speed_soft_limit the
     # reward is penalised, growing up to the limit; above drone_speed_limit the episode ends. None: no limit.
@@ -239,6 +243,9 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
     # (vehicle/flight_stack.py). None: RAPTOR and the policy are given the true state, with the noise and delay
     # configured above for the policy.
     flight_stack: FlightStackCfg | None = None
+    # Teams of unequal drones: each drone's mass, inertia, thrust and motor lag (vehicle/drone_variation.py), on top of
+    # thrust_scale_range and the mass events. None: every drone is the asset's. Needs motor_time_constant_range.
+    drone_variation: DroneVariationCfg | None = None
 
     # RAPTOR setpoint generation
     setpoint_step_scale = 0.05  # m per high-level tick -> 2.5 m/s of authority at 50 Hz
@@ -305,6 +312,9 @@ class MARLHoverEnvCfg(DirectMARLEnvCfg):
         "yaw": (-math.pi, math.pi),
     }
     range_curriculum_steps = 7500
+    # The goal moves to a new random pose once per episode, at a time drawn from this range (s into the episode), so the
+    # policy also flies from one goal to the next and not only from the level spawn pose. (0, 0): never.
+    goal_change_time_range: tuple[float, float] = (0.0, 0.0)
 
     make_quat_unique_command = False
     # goal_object_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
